@@ -1,0 +1,24 @@
+# Gradle / Android Studio
+.gradle/
+build/
+.kotlin/
+.idea/
+*.iml
+local.properties
+captures/
+.cxx/
+*.apk
+*.aab
+
+# Connect IQ build output
+watch/bin/
+
+# Signing keys never go in the repo
+*.der
+*.pem
+*.jks
+*.keystore
+
+# OS clutter
+.DS_Store
+Thumbs.db
