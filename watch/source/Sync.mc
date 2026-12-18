@@ -7,8 +7,10 @@ import Toybox.WatchUi;
 
 // Messages, both as Dictionaries:
 //   watch -> phone  {"t" => "sync"}                 please send the workouts
-//   watch -> phone  {"t" => "done", "id" => id}     workout finished on the watch
-//   phone -> watch  {"t" => "workouts", "w" => [ {"id", "n", "e" => [[name, category], ...]}, ... ]}
+//   watch -> phone  {"t" => "done", "id" => id, "save" => bool}
+//                   workout finished on the watch; save keeps the quick workout as a saved workout
+//   phone -> watch  {"t" => "workouts", "w" => [ {"id", "n", "e" => [[name, category], ...], "q"?}, ... ]}
+//                   the quick workout, if any, comes first with "q" => true
 module Sync {
     // Shown instead of the "Synced ..." time while a sync is in flight or has failed.
     var status = null;
@@ -19,8 +21,8 @@ module Sync {
         WorkoutList.refreshSyncItem();
     }
 
-    function sendDone(id) {
-        Communications.transmit({"t" => "done", "id" => id}, null, new QuietListener());
+    function sendDone(id, save) {
+        Communications.transmit({"t" => "done", "id" => id, "save" => save}, null, new DoneListener(save));
     }
 
     function receive(data) {
@@ -76,14 +78,21 @@ class SyncListener extends Communications.ConnectionListener {
     }
 }
 
-class QuietListener extends Communications.ConnectionListener {
-    function initialize() {
+// Tells you if a "Finish & save" didn't reach the phone (a plain finish fails quietly).
+class DoneListener extends Communications.ConnectionListener {
+    var save;
+
+    function initialize(s) {
         ConnectionListener.initialize();
+        save = s;
     }
 
     function onComplete() {
     }
 
     function onError() {
+        if (save && (WatchUi has :showToast)) {
+            WatchUi.showToast("Phone not reachable. Not saved.", null);
+        }
     }
 }

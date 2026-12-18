@@ -38,7 +38,7 @@ class ChecklistDelegate extends WatchUi.Menu2InputDelegate {
         Data.setChecked(workoutId, list);
         var total = Data.exercises(workoutId).size();
         if (total > 0 && list.size() == total && !Data.doneToday(workoutId)) {
-            WatchUi.pushView(new WatchUi.Confirmation("All done. Finish workout?"), new FinishDelegate(workoutId), WatchUi.SLIDE_UP);
+            FinishMenu.show(workoutId);
         }
     }
 
@@ -48,22 +48,41 @@ class ChecklistDelegate extends WatchUi.Menu2InputDelegate {
     }
 }
 
-class FinishDelegate extends WatchUi.ConfirmationDelegate {
+// Shown when every exercise is checked: Finish (green check), Finish & save (quick workout only),
+// Not yet (red X).
+module FinishMenu {
+    function show(id) {
+        var menu = new WatchUi.Menu2({:title => "All done?"});
+        menu.addItem(new WatchUi.IconMenuItem("Finish", "Mark it done", :finish,
+            WatchUi.loadResource(Rez.Drawables.IconCheck), null));
+        if (Data.isQuick(id)) {
+            menu.addItem(new WatchUi.IconMenuItem("Finish & save", "Add to your workouts", :save,
+                WatchUi.loadResource(Rez.Drawables.IconSave), null));
+        }
+        menu.addItem(new WatchUi.IconMenuItem("Not yet", "Keep going", :cancel,
+            WatchUi.loadResource(Rez.Drawables.IconClose), null));
+        WatchUi.pushView(menu, new FinishMenuDelegate(id), WatchUi.SLIDE_UP);
+    }
+}
+
+class FinishMenuDelegate extends WatchUi.Menu2InputDelegate {
     var workoutId;
 
     function initialize(id) {
-        ConfirmationDelegate.initialize();
+        Menu2InputDelegate.initialize();
         workoutId = id;
     }
 
-    function onResponse(response) {
-        if (response == WatchUi.CONFIRM_YES) {
+    function onSelect(item) {
+        var choice = item.getId();
+        if (choice == :finish || choice == :save) {
+            var save = choice == :save;
             Data.markDone(workoutId);
-            Sync.sendDone(workoutId);
+            Sync.sendDone(workoutId, save);
             if (WatchUi has :showToast) {
-                WatchUi.showToast("Workout finished", null);
+                WatchUi.showToast(save ? "Saved to your workouts" : "Workout finished", null);
             }
         }
-        return true;
+        WatchUi.popView(WatchUi.SLIDE_DOWN);
     }
 }

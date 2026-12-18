@@ -41,10 +41,16 @@ data class AppData(
     val gyms: List<Gym> = emptyList(),
     /** Gym the Build page is filtered to; null = show everything. */
     val activeGymId: String? = null,
+    /** The latest Quick create workout (sent to the watch, not saved). Replaced by each Sync. */
+    val quick: Workout? = null,
 ) {
     fun trackingFor(exerciseId: String): Set<Track> = tracking[exerciseId] ?: setOf(Track.WEIGHT_REPS)
 
     fun activeGym(): Gym? = gyms.firstOrNull { it.id == activeGymId }
+
+    /** A saved workout or the quick workout, by id. */
+    fun workoutById(id: String?): Workout? =
+        if (id == null) null else if (quick?.id == id) quick else workouts.firstOrNull { it.id == id }
 }
 
 data class ExerciseInfo(val exercise: Exercise, val category: Category)

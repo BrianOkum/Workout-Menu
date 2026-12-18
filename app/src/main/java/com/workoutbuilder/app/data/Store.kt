@@ -49,16 +49,8 @@ object Codec {
                 })
             }
         })
-        root.put("workouts", JSONArray().apply {
-            d.workouts.forEach { w ->
-                put(JSONObject().apply {
-                    put("id", w.id)
-                    put("name", w.name)
-                    put("exerciseIds", JSONArray(w.exerciseIds))
-                    w.lastDoneEpochDay?.let { put("lastDone", it) }
-                })
-            }
-        })
+        root.put("workouts", JSONArray().apply { d.workouts.forEach { put(workoutJson(it)) } })
+        d.quick?.let { root.put("quick", workoutJson(it)) }
         root.put("history", JSONObject().apply {
             d.history.forEach { (exerciseId, sessions) ->
                 put(exerciseId, JSONArray().apply {
@@ -98,14 +90,8 @@ object Codec {
                 exercises = c.optJSONArray("exercises").objects().map { Exercise(it.getString("id"), it.getString("name")) },
             )
         }
-        val workouts = root.optJSONArray("workouts").objects().map { w ->
-            Workout(
-                id = w.getString("id"),
-                name = w.getString("name"),
-                exerciseIds = w.optJSONArray("exerciseIds").strings(),
-                lastDoneEpochDay = if (w.has("lastDone")) w.getLong("lastDone") else null,
-            )
-        }
+        val workouts = root.optJSONArray("workouts").objects().map { workoutFrom(it) }
+        val quick = root.optJSONObject("quick")?.let { workoutFrom(it) }
         val history = mutableMapOf<String, List<Session>>()
         root.optJSONObject("history")?.let { h ->
             h.keys().forEach { exerciseId ->
@@ -133,8 +119,22 @@ object Codec {
             Gym(g.getString("id"), g.getString("name"), g.optJSONArray("exerciseIds").strings().toSet())
         }
         val activeGymId = if (root.has("activeGym")) root.getString("activeGym") else null
-        return AppData(categories, workouts, history, tracking, collapsed, gyms, activeGymId)
+        return AppData(categories, workouts, history, tracking, collapsed, gyms, activeGymId, quick)
     }
+
+    private fun workoutJson(w: Workout) = JSONObject().apply {
+        put("id", w.id)
+        put("name", w.name)
+        put("exerciseIds", JSONArray(w.exerciseIds))
+        w.lastDoneEpochDay?.let { put("lastDone", it) }
+    }
+
+    private fun workoutFrom(w: JSONObject) = Workout(
+        id = w.getString("id"),
+        name = w.getString("name"),
+        exerciseIds = w.optJSONArray("exerciseIds").strings(),
+        lastDoneEpochDay = if (w.has("lastDone")) w.getLong("lastDone") else null,
+    )
 
     private fun JSONArray?.objects(): List<JSONObject> =
         if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }

@@ -42,9 +42,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.workoutbuilder.app.AppViewModel
-import com.workoutbuilder.app.Tab
 import com.workoutbuilder.app.data.ExerciseInfo
 import com.workoutbuilder.app.data.Session
 import com.workoutbuilder.app.data.Track
@@ -59,8 +59,8 @@ import com.workoutbuilder.app.data.statKind
 
 @Composable
 fun WorkoutsScreen(vm: AppViewModel) {
-    val open = vm.data.workouts.firstOrNull { it.id == vm.openWorkoutId }
-    if (open != null) WorkoutDetail(vm, open) else WorkoutList(vm)
+    val open = vm.data.workoutById(vm.openWorkoutId)
+    if (open != null) WorkoutDetail(vm, open, isQuick = open.id == vm.data.quick?.id) else WorkoutList(vm)
 }
 
 @Composable
@@ -74,10 +74,7 @@ private fun WorkoutList(vm: AppViewModel) {
             title = "Workouts",
             subtitle = "$n saved ${if (n == 1) "workout" else "workouts"}",
             action = {
-                PillButton("New", icon = AppIcons.Plus, onClick = {
-                    vm.clearSelection()
-                    vm.selectTab(Tab.BUILD)
-                })
+                PillButton("New", icon = AppIcons.Plus, onClick = vm::startNewWorkout)
             },
         )
         Row(
@@ -103,9 +100,9 @@ private fun WorkoutList(vm: AppViewModel) {
                     .padding(horizontal = 8.dp, vertical = 12.dp),
             )
         }
-        if (data.workouts.isEmpty()) {
+        if (data.workouts.isEmpty() && data.quick == null) {
             Text(
-                "No workouts yet. Pick exercises on the Build page and tap Save.",
+                "No workouts yet. Tap New to build and name one, or use Quick create on the Build tab.",
                 fontSize = 15.sp,
                 color = C.Muted,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -116,6 +113,34 @@ private fun WorkoutList(vm: AppViewModel) {
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            data.quick?.let { q ->
+                item(key = "quick") {
+                    val ex = q.exerciseIds.mapNotNull { index[it] }
+                    val doneToday = q.lastDoneEpochDay == today
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(C.Surface)
+                            .dashedBorder(C.Border2, 18.dp)
+                            .clickable(role = Role.Button) { vm.openWorkout(q.id) }
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("QUICK WORKOUT · NOT SAVED", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.06.em, color = C.Muted)
+                        Text(q.name, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = C.Text)
+                        Text(
+                            "${ex.size} ${if (ex.size == 1) "exercise" else "exercises"}" + if (doneToday) " · Done today" else "",
+                            fontSize = 13.sp,
+                            color = C.Muted,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            ex.forEach { Box(Modifier.size(width = 22.dp, height = 6.dp).clip(Pill).background(Color(it.category.color))) }
+                        }
+                        Text(ex.joinToString(" · ") { it.exercise.name }, fontSize = 14.sp, color = C.Text2)
+                    }
+                }
+            }
             items(data.workouts, key = { it.id }) { w ->
                 val ex = w.exerciseIds.mapNotNull { index[it] }
                 Column(
@@ -142,20 +167,39 @@ private fun WorkoutList(vm: AppViewModel) {
 }
 
 @Composable
-private fun WorkoutDetail(vm: AppViewModel, w: Workout) {
+private fun WorkoutDetail(vm: AppViewModel, w: Workout, isQuick: Boolean) {
     val data = vm.data
     val index = remember(data) { data.exerciseIndex() }
     val ids = w.exerciseIds.filter { index.containsKey(it) }
     val nDone = ids.count { vm.done[it] == true }
     Column(Modifier.fillMaxSize()) {
-        BackRow("Workouts", onBack = vm::closeWorkout) {
-            PillButton("Edit", onClick = { vm.editWorkout(w.id) }, height = 40.dp)
+        if (isQuick) {
+            BackRow("Workouts", onBack = vm::closeWorkout)
+        } else {
+            BackRow("Workouts", onBack = vm::closeWorkout) {
+                PillButton("Edit", onClick = { vm.editWorkout(w.id) }, height = 40.dp)
+            }
         }
         Column(
             Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(w.name, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = C.Text)
+            if (isQuick) {
+                Text("QUICK WORKOUT · NOT SAVED", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.06.em, color = C.Muted)
+                Text(w.name, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = C.Text)
+            } else {
+                // Tap the name to rename the workout.
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button, onClickLabel = "Rename") { vm.openRename(w.id) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(w.name, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = C.Text, modifier = Modifier.weight(1f, fill = false))
+                    Spacer(Modifier.width(8.dp))
+                    Icon(AppIcons.Pencil, contentDescription = "Rename", tint = C.Muted2, modifier = Modifier.size(18.dp))
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val fraction = if (ids.isEmpty()) 0f else nDone.toFloat() / ids.size
                 Box(Modifier.weight(1f).height(6.dp).clip(Pill).background(C.Track)) {
@@ -172,12 +216,19 @@ private fun WorkoutDetail(vm: AppViewModel, w: Workout) {
         ) {
             items(ids, key = { it }) { id -> ExerciseRow(vm, index.getValue(id)) }
             item(key = "finish") {
-                PrimaryButton("Finish workout", onClick = vm::finishWorkout, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                if (isQuick) {
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SecondaryButton("Finish", onClick = { vm.finishWorkout(save = false) }, modifier = Modifier.weight(1f))
+                        PrimaryButton("Finish & save", onClick = { vm.finishWorkout(save = true) }, modifier = Modifier.weight(1f))
+                    }
+                } else {
+                    PrimaryButton("Finish workout", onClick = { vm.finishWorkout() }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                }
             }
             item(key = "delete") {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text(
-                        "Delete workout",
+                        if (isQuick) "Discard quick workout" else "Delete workout",
                         fontSize = 14.sp,
                         color = C.Muted2,
                         modifier = Modifier

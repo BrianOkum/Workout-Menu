@@ -28,19 +28,54 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 
 enum class Tab { BUILD, WORKOUTS, STATS }
 
+/**
+ * Which version of the build page is showing.
+ * QUICK: the Build tab ("Quick create"); Sync sends a dated quick workout to the watch.
+ * NEW: Workouts › New ("Save new"); Save asks for a name.
+ * EDIT: Edit on a saved workout; Update saves the changes.
+ */
+enum class BuildMode { QUICK, NEW, EDIT }
+
 data class DraftSet(val weight: String = "", val reps: String = "", val time: String = "")
 
+/** The exercises picked on one build page, in workout order, plus whether its bottom sheet is open. */
+class Picker {
+    val ids = mutableStateListOf<String>()
+    var sheetOpen by mutableStateOf(false)
+
+    fun toggle(id: String) {
+        if (id in ids) ids.remove(id) else ids.add(id)
+    }
+
+    fun move(from: Int, to: Int) {
+        if (from in ids.indices && to in ids.indices && from != to) ids.add(to, ids.removeAt(from))
+    }
+
+    fun set(list: List<String>) {
+        ids.clear()
+        ids.addAll(list)
+    }
+
+    fun clear() {
+        ids.clear()
+        sheetOpen = false
+    }
+}
+
 sealed interface AppDialog {
-    data class SaveWorkout(val initialName: String) : AppDialog
+    data class SaveWorkout(val initialName: String, val editing: Boolean) : AppDialog
+    data class RenameWorkout(val workoutId: String, val initialName: String) : AppDialog
     data class ExerciseEditor(
         val exerciseId: String?,
         val categoryId: String,
         val initialName: String,
-        /** A new exercise is also added to this gym (the one the Build page is filtered to). */
+        /** A new exercise is also added to this gym (the one the build page is filtered to). */
         val addToGymId: String? = null,
     ) : AppDialog
     data class Confirm(
@@ -55,6 +90,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = Store(File(app.filesDir, "workout_data.json"))
     private val io = Dispatchers.IO.limitedParallelism(1)
+    private val quickTitle = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
 
     /** Everything that is saved. Replace it only through [update]. */
     var data by mutableStateOf(store.load() ?: Seed.create())
@@ -63,9 +99,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // Screen state (not saved)
     var tab by mutableStateOf(Tab.BUILD)
     var editMode by mutableStateOf(false)
-    val selected = mutableStateListOf<String>()
+    val quickPick = Picker()
+    val newPick = Picker()
+    /** Non-null while the Save new / Edit page is open on the Workouts tab. */
+    var composing by mutableStateOf<BuildMode?>(null)
     var editingWorkoutId by mutableStateOf<String?>(null)
-    var sheetOpen by mutableStateOf(false)
     var openWorkoutId by mutableStateOf<String?>(null)
     val done = mutableStateMapOf<String, Boolean>()
     var logFor by mutableStateOf<String?>(null)
@@ -81,7 +119,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val watch = GarminLink(
         context = app,
         onSyncRequested = { pushToWatch() },
-        onWorkoutDone = { id -> workoutDoneOnWatch(id) },
+        onWorkoutDone = { id, save -> workoutDoneOnWatch(id, save) },
     )
     private var watchPushJob: Job? = null
 
@@ -100,8 +138,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (next == prev) return
         data = next
         viewModelScope.launch(io) { store.save(next) }
-        if (next.workouts != prev.workouts || next.categories != prev.categories) schedulePush()
+        if (next.workouts != prev.workouts || next.categories != prev.categories || next.quick != prev.quick) schedulePush()
     }
+
+    fun picker(mode: BuildMode): Picker = if (mode == BuildMode.QUICK) quickPick else newPick
 
     // ---------- Watch ----------
 
@@ -118,22 +158,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The quick workout (if any) first, flagged with "q", then the saved workouts. */
     private fun watchPayload(): Map<String, Any> {
         val index = data.exerciseIndex()
-        val workouts = ArrayList<Any>()
-        data.workouts.forEach { w ->
+        val list = ArrayList<Any>()
+        fun add(w: Workout, quick: Boolean) {
             val exercises = ArrayList<Any>()
             w.exerciseIds.mapNotNull { index[it] }.forEach { exercises.add(arrayListOf(it.exercise.name, it.category.name)) }
-            workouts.add(hashMapOf<String, Any>("id" to w.id, "n" to w.name, "e" to exercises))
+            val item = hashMapOf<String, Any>("id" to w.id, "n" to w.name, "e" to exercises)
+            if (quick) item["q"] = true
+            list.add(item)
         }
-        return hashMapOf("t" to "workouts", "w" to workouts)
+        data.quick?.let { add(it, quick = true) }
+        data.workouts.forEach { add(it, quick = false) }
+        return hashMapOf("t" to "workouts", "w" to list)
     }
 
-    private fun workoutDoneOnWatch(id: String) {
-        val w = data.workouts.firstOrNull { it.id == id } ?: return
+    private fun workoutDoneOnWatch(id: String, save: Boolean) {
         val day = today()
+        val q = data.quick
+        if (q != null && q.id == id) {
+            if (save) {
+                saveQuick(day)
+                showToast("Saved “${q.name}” from your watch")
+            } else {
+                update { d -> d.copy(quick = d.quick?.copy(lastDoneEpochDay = day)) }
+                showToast("Finished the quick workout on your watch")
+            }
+            return
+        }
+        val w = data.workouts.firstOrNull { it.id == id } ?: return
         update { d -> d.copy(workouts = d.workouts.map { if (it.id == id) it.copy(lastDoneEpochDay = day) else it }) }
         showToast("Finished “${w.name}” on your watch")
+    }
+
+    /** Moves the quick workout into the saved workouts (keeping its date as the name). */
+    private fun saveQuick(doneDay: Long?) {
+        val q = data.quick ?: return
+        update { d -> d.copy(quick = null, workouts = listOf(Workout(newId("w"), q.name, q.exerciseIds, doneDay)) + d.workouts) }
     }
 
     private fun newId(prefix: String) = prefix + "-" + UUID.randomUUID().toString().take(8)
@@ -144,7 +206,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         toast = message
         toastJob?.cancel()
         toastJob = viewModelScope.launch {
-            delay(1800)
+            delay(2200)
             toast = null
         }
     }
@@ -163,23 +225,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val canHandleBack: Boolean
         get() = dialog != null ||
-            (tab == Tab.WORKOUTS && openWorkoutId != null) ||
+            (tab == Tab.WORKOUTS && (composing != null || openWorkoutId != null)) ||
             (tab == Tab.STATS && openStatId != null) ||
-            (tab == Tab.BUILD && (settingsOpen || editMode || sheetOpen))
+            (tab == Tab.BUILD && (settingsOpen || editMode || quickPick.sheetOpen))
 
     fun handleBack() {
         when {
             dialog != null -> dialog = null
+            tab == Tab.WORKOUTS && composing != null && newPick.sheetOpen -> newPick.sheetOpen = false
+            tab == Tab.WORKOUTS && composing != null -> closeComposer()
             tab == Tab.WORKOUTS && openWorkoutId != null -> closeWorkout()
             tab == Tab.STATS && openStatId != null -> openStatId = null
             tab == Tab.BUILD && settingsOpen && editingGymId != null -> closeGym()
             tab == Tab.BUILD && settingsOpen -> closeSettings()
             tab == Tab.BUILD && editMode -> editMode = false
-            tab == Tab.BUILD && sheetOpen -> sheetOpen = false
+            tab == Tab.BUILD && quickPick.sheetOpen -> quickPick.sheetOpen = false
         }
     }
 
-    // ---------- Build page ----------
+    // ---------- Build page (catalog) ----------
 
     fun toggleEditMode() {
         editMode = !editMode
@@ -187,23 +251,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleCollapsed(categoryId: String) = update { d ->
         d.copy(collapsed = if (categoryId in d.collapsed) d.collapsed - categoryId else d.collapsed + categoryId)
-    }
-
-    fun toggleSelect(exerciseId: String) {
-        if (exerciseId in selected) selected.remove(exerciseId) else selected.add(exerciseId)
-    }
-
-    fun moveSelected(from: Int, to: Int) {
-        if (from in selected.indices && to in selected.indices && from != to) {
-            val item = selected.removeAt(from)
-            selected.add(to, item)
-        }
-    }
-
-    fun clearSelection() {
-        selected.clear()
-        editingWorkoutId = null
-        sheetOpen = false
     }
 
     fun addCategory() {
@@ -234,20 +281,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         else d.copy(categories = d.categories.toMutableList().apply { add(j, removeAt(index)) })
     }
 
+    private fun removeExercisesEverywhere(ids: Set<String>) {
+        update { d ->
+            d.copy(
+                categories = d.categories.map { c -> c.copy(exercises = c.exercises.filter { it.id !in ids }) },
+                workouts = d.workouts.map { w -> w.copy(exerciseIds = w.exerciseIds.filter { it !in ids }) },
+                quick = d.quick?.let { q -> q.copy(exerciseIds = q.exerciseIds.filter { it !in ids }) },
+                gyms = d.gyms.map { g -> g.copy(exerciseIds = g.exerciseIds - ids) },
+            )
+        }
+        quickPick.ids.removeAll { it in ids }
+        newPick.ids.removeAll { it in ids }
+    }
+
     fun deleteCategory(id: String) {
         val c = data.categories.firstOrNull { it.id == id } ?: return
         val message = if (c.exercises.isEmpty()) "This category is empty."
         else "Its ${c.exercises.size} exercises will be removed from the menu and from saved workouts."
         dialog = AppDialog.Confirm("Delete ${c.name.ifBlank { "this category" }}?", message, "Delete") {
-            val ids = c.exercises.map { it.id }.toSet()
-            update { d ->
-                d.copy(
-                    categories = d.categories.filter { it.id != id },
-                    workouts = d.workouts.map { w -> w.copy(exerciseIds = w.exerciseIds.filter { it !in ids }) },
-                    gyms = d.gyms.map { g -> g.copy(exerciseIds = g.exerciseIds - ids) },
-                )
-            }
-            selected.removeAll { it in ids }
+            removeExercisesEverywhere(c.exercises.map { it.id }.toSet())
+            update { d -> d.copy(categories = d.categories.filter { it.id != id }) }
         }
     }
 
@@ -262,8 +315,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         })
     }
 
-    fun openAddExercise(categoryId: String) {
-        val gymId = if (editMode) null else data.activeGym()?.id
+    /** [filtered]: the page is showing only the active gym, so a new exercise joins that gym. */
+    fun openAddExercise(categoryId: String, filtered: Boolean) {
+        val gymId = if (filtered) data.activeGym()?.id else null
         dialog = AppDialog.ExerciseEditor(null, categoryId, "", addToGymId = gymId)
     }
 
@@ -311,14 +365,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "It will be removed from the menu and from saved workouts.",
             "Delete",
         ) {
-            update { d ->
-                d.copy(
-                    categories = d.categories.map { c -> c.copy(exercises = c.exercises.filter { it.id != exerciseId }) },
-                    workouts = d.workouts.map { w -> w.copy(exerciseIds = w.exerciseIds.filter { it != exerciseId }) },
-                    gyms = d.gyms.map { g -> g.copy(exerciseIds = g.exerciseIds - exerciseId) },
-                )
-            }
-            selected.remove(exerciseId)
+            removeExercisesEverywhere(setOf(exerciseId))
         }
     }
 
@@ -345,6 +392,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun openGym(id: String) {
         settingsOpen = true
         editingGymId = id
+        tab = Tab.BUILD
     }
 
     /** Leaves the gym editor; a gym left without a name gets "Gym N". */
@@ -393,19 +441,57 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ---------- Saving workouts ----------
+    // ---------- Quick create: Sync ----------
+
+    /** Makes today's quick workout from the Build tab's picks and sends it to the watch right away. */
+    fun syncQuick() {
+        val index = data.exerciseIndex()
+        val ids = quickPick.ids.filter { index.containsKey(it) }
+        if (ids.isEmpty()) return
+        val quick = Workout("q-" + System.currentTimeMillis().toString(36), LocalDate.now().format(quickTitle), ids)
+        update { d -> d.copy(quick = quick) }
+        watchPushJob?.cancel()
+        watch.send(watchPayload()) { ok ->
+            showToast(if (ok) "Sent to your watch" else "Couldn't reach the watch. Open the app there to sync.")
+        }
+    }
+
+    // ---------- Save new / Edit (Workouts tab) ----------
+
+    fun startNewWorkout() {
+        newPick.clear()
+        editingWorkoutId = null
+        composing = BuildMode.NEW
+        tab = Tab.WORKOUTS
+    }
+
+    fun editWorkout(id: String) {
+        val w = data.workouts.firstOrNull { it.id == id } ?: return
+        newPick.set(w.exerciseIds)
+        newPick.sheetOpen = true
+        editingWorkoutId = id
+        composing = BuildMode.EDIT
+        logFor = null
+    }
+
+    fun closeComposer() {
+        composing = null
+        editingWorkoutId = null
+        newPick.clear()
+    }
 
     fun openSaveDialog() {
-        dialog = AppDialog.SaveWorkout(editingWorkout()?.name ?: "")
+        val editing = composing == BuildMode.EDIT
+        dialog = AppDialog.SaveWorkout(if (editing) editingWorkout()?.name ?: "" else "", editing)
     }
 
     fun saveWorkout(name: String) {
         val index = data.exerciseIndex()
-        val ids = selected.filter { index.containsKey(it) }
+        val ids = newPick.ids.filter { index.containsKey(it) }
         dialog = null
         if (ids.isEmpty()) return
-        val editing = editingWorkout()
-        val finalName = name.trim().ifEmpty { "Workout ${data.workouts.size + 1}" }
+        val editing = if (composing == BuildMode.EDIT) editingWorkout() else null
+        val finalName = name.trim().ifEmpty { editing?.name ?: "Workout ${data.workouts.size + 1}" }
         update { d ->
             if (editing != null) {
                 d.copy(workouts = d.workouts.map { if (it.id == editing.id) it.copy(name = finalName, exerciseIds = ids) else it })
@@ -413,13 +499,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 d.copy(workouts = listOf(Workout(newId("w"), finalName, ids)) + d.workouts)
             }
         }
-        selected.clear()
-        editingWorkoutId = null
-        sheetOpen = false
-        editMode = false
-        tab = Tab.WORKOUTS
-        openWorkoutId = null
+        closeComposer()
+        openWorkoutId = editing?.id
         showToast(if (editing != null) "Updated “$finalName”" else "Saved “$finalName”")
+    }
+
+    fun openRename(id: String) {
+        val w = data.workouts.firstOrNull { it.id == id } ?: return
+        dialog = AppDialog.RenameWorkout(id, w.name)
+    }
+
+    fun renameWorkout(id: String, name: String) {
+        dialog = null
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        update { d -> d.copy(workouts = d.workouts.map { if (it.id == id) it.copy(name = clean) else it }) }
     }
 
     // ---------- Doing a workout ----------
@@ -435,24 +529,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         logFor = null
     }
 
-    fun editWorkout(id: String) {
-        val w = data.workouts.firstOrNull { it.id == id } ?: return
-        editingWorkoutId = id
-        selected.clear()
-        selected.addAll(w.exerciseIds)
-        tab = Tab.BUILD
-        openWorkoutId = null
-        logFor = null
-        editMode = false
-        sheetOpen = true
-    }
-
     fun deleteWorkout(id: String) {
+        if (data.quick?.id == id) {
+            dialog = AppDialog.Confirm("Discard the quick workout?", "It will also disappear from your watch.", "Discard") {
+                update { d -> d.copy(quick = null) }
+                if (openWorkoutId == id) closeWorkout()
+            }
+            return
+        }
         val w = data.workouts.firstOrNull { it.id == id } ?: return
         dialog = AppDialog.Confirm("Delete ${w.name}?", "Logged stats are kept.", "Delete") {
             update { d -> d.copy(workouts = d.workouts.filter { it.id != id }) }
             if (openWorkoutId == id) closeWorkout()
-            if (editingWorkoutId == id) clearSelection()
+            if (editingWorkoutId == id) closeComposer()
         }
     }
 
@@ -518,13 +607,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         showToast("Logged ${sets.size} ${if (sets.size == 1) "set" else "sets"}")
     }
 
-    fun finishWorkout() {
+    /** [save] applies to the quick workout: it moves into the saved workouts. */
+    fun finishWorkout(save: Boolean = false) {
         val id = openWorkoutId ?: return
         val day = today()
-        update { d -> d.copy(workouts = d.workouts.map { if (it.id == id) it.copy(lastDoneEpochDay = day) else it }) }
+        if (data.quick?.id == id) {
+            if (save) saveQuick(day) else update { d -> d.copy(quick = d.quick?.copy(lastDoneEpochDay = day)) }
+        } else {
+            update { d -> d.copy(workouts = d.workouts.map { if (it.id == id) it.copy(lastDoneEpochDay = day) else it }) }
+        }
         closeWorkout()
         done.clear()
-        showToast("Workout finished")
+        showToast(if (save) "Saved to your workouts" else "Workout finished")
     }
 
     // ---------- Stats ----------

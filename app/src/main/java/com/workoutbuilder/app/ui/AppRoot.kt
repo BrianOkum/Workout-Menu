@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.workoutbuilder.app.AppViewModel
+import com.workoutbuilder.app.BuildMode
 import com.workoutbuilder.app.Tab
 
 @Composable
@@ -43,8 +44,8 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth().statusBarsPadding()) {
                 when (vm.tab) {
-                    Tab.BUILD -> if (vm.settingsOpen) SettingsScreen(vm) else BuildScreen(vm)
-                    Tab.WORKOUTS -> WorkoutsScreen(vm)
+                    Tab.BUILD -> if (vm.settingsOpen) SettingsScreen(vm) else BuildScreen(vm, BuildMode.QUICK)
+                    Tab.WORKOUTS -> vm.composing?.let { BuildScreen(vm, it) } ?: WorkoutsScreen(vm)
                     Tab.STATS -> StatsScreen(vm)
                 }
             }

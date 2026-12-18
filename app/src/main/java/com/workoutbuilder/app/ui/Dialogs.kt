@@ -44,6 +44,7 @@ import com.workoutbuilder.app.AppViewModel
 fun DialogHost(vm: AppViewModel, dialog: AppDialog) {
     when (dialog) {
         is AppDialog.SaveWorkout -> SaveWorkoutSheet(vm, dialog)
+        is AppDialog.RenameWorkout -> RenameWorkoutSheet(vm, dialog)
         is AppDialog.ExerciseEditor -> ExerciseEditorSheet(vm, dialog)
         is AppDialog.Confirm -> AlertDialog(
             onDismissRequest = { vm.dialog = null },
@@ -91,8 +92,8 @@ private fun BottomOverlay(onDismiss: () -> Unit, content: @Composable ColumnScop
 private fun SaveWorkoutSheet(vm: AppViewModel, dialog: AppDialog.SaveWorkout) {
     var name by remember(dialog) { mutableStateOf(dialog.initialName) }
     val focus = remember { FocusRequester() }
-    val editing = vm.editingWorkout() != null
-    val count = vm.selected.size
+    val editing = dialog.editing
+    val count = vm.newPick.ids.size
     BottomOverlay(onDismiss = { vm.dialog = null }) {
         Text(if (editing) "Update workout" else "Save workout", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = C.Text)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -114,6 +115,31 @@ private fun SaveWorkoutSheet(vm: AppViewModel, dialog: AppDialog.SaveWorkout) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SecondaryButton("Cancel", onClick = { vm.dialog = null }, modifier = Modifier.weight(1f))
             PrimaryButton("Save", onClick = { vm.saveWorkout(name) }, modifier = Modifier.weight(1f))
+        }
+    }
+    LaunchedEffect(dialog) { runCatching { focus.requestFocus() } }
+}
+
+@Composable
+private fun RenameWorkoutSheet(vm: AppViewModel, dialog: AppDialog.RenameWorkout) {
+    var name by remember(dialog) { mutableStateOf(dialog.initialName) }
+    val focus = remember { FocusRequester() }
+    BottomOverlay(onDismiss = { vm.dialog = null }) {
+        Text("Rename workout", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = C.Text)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Name", fontSize = 13.sp, color = C.Muted)
+            InputField(
+                value = name,
+                onValueChange = { name = it },
+                modifier = Modifier.fillMaxWidth().height(48.dp).focusRequester(focus),
+                placeholder = "e.g. Push day",
+                capitalization = KeyboardCapitalization.Words,
+                radius = 12.dp,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SecondaryButton("Cancel", onClick = { vm.dialog = null }, modifier = Modifier.weight(1f))
+            PrimaryButton("Save", onClick = { vm.renameWorkout(dialog.workoutId, name) }, modifier = Modifier.weight(1f))
         }
     }
     LaunchedEffect(dialog) { runCatching { focus.requestFocus() } }

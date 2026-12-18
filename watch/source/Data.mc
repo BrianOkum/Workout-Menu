@@ -3,7 +3,7 @@ import Toybox.Lang;
 import Toybox.Time;
 
 // Everything the watch keeps between launches, in Application.Storage:
-//   "idx"        Array of [workoutId, name, exerciseCount]
+//   "idx"        Array of [workoutId, name, exerciseCount, isQuick]
 //   "w_<id>"     Array of [exerciseName, categoryName], in workout order
 //   "chk_<id>"   [day, Array of checked exercise positions]  (resets each day)
 //   "done_<id>"  day the workout was last finished on the watch
@@ -28,6 +28,17 @@ module Data {
             }
         }
         return "Workout";
+    }
+
+    // The quick workout comes from Quick create on the phone and isn't saved there yet.
+    function isQuick(id) {
+        var idx = index();
+        for (var i = 0; i < idx.size(); i++) {
+            if (idx[i][0].equals(id)) {
+                return idx[i].size() > 3 && idx[i][3] == true;
+            }
+        }
+        return false;
     }
 
     function today() {
@@ -68,7 +79,7 @@ module Data {
             if (ex == null) {
                 ex = [];
             }
-            idx.add([w["id"], w["n"], ex.size()]);
+            idx.add([w["id"], w["n"], ex.size(), w["q"] == true]);
             Application.Storage.setValue("w_" + w["id"], ex);
         }
         Application.Storage.setValue("idx", idx);

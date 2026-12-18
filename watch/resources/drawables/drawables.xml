@@ -1,3 +1,6 @@
 <drawables>
     <bitmap id="LauncherIcon" filename="launcher_icon.png"/>
+    <bitmap id="IconCheck" filename="icon_check.png"/>
+    <bitmap id="IconSave" filename="icon_save.png"/>
+    <bitmap id="IconClose" filename="icon_close.png"/>
 </drawables>

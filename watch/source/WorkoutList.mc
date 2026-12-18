@@ -31,14 +31,15 @@ module WorkoutList {
     }
 
     function subLabelFor(id, n) {
+        var prefix = Data.isQuick(id) ? "Quick - " : "";
         if (Data.doneToday(id)) {
-            return "Done today";
+            return prefix + "Done today";
         }
         var c = Data.checked(id).size();
         if (c > 0) {
-            return c + "/" + n + " done";
+            return prefix + c + "/" + n + " done";
         }
-        return n + (n == 1 ? " exercise" : " exercises");
+        return prefix + n + (n == 1 ? " exercise" : " exercises");
     }
 
     function rebuild() {

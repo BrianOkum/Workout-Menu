@@ -18,13 +18,14 @@ import java.util.Locale
  *
  * Messages (see watch/source/Sync.mc for the other side):
  *   watch -> phone  {"t": "sync"}               -> we answer with the workouts
- *   watch -> phone  {"t": "done", "id": id}     -> workout finished on the watch
- *   phone -> watch  {"t": "workouts", "w": [...]}
+ *   watch -> phone  {"t": "done", "id": id, "save": bool}  -> workout finished on the watch
+ *                                               (save: keep the quick workout as a saved workout)
+ *   phone -> watch  {"t": "workouts", "w": [...]}   quick workout first, flagged "q": true
  */
 class GarminLink(
     private val context: Context,
     private val onSyncRequested: () -> Unit,
-    private val onWorkoutDone: (String) -> Unit,
+    private val onWorkoutDone: (id: String, save: Boolean) -> Unit,
 ) {
     companion object {
         /** Must match the id in watch/manifest.xml. */
@@ -122,33 +123,50 @@ class GarminLink(
             val map = m as? Map<*, *> ?: return@forEach
             when (map["t"]) {
                 "sync" -> onSyncRequested()
-                "done" -> (map["id"] as? String)?.let(onWorkoutDone)
+                "done" -> (map["id"] as? String)?.let { onWorkoutDone(it, map["save"] == true) }
             }
         }
     }
 
-    /** Sends [payload] to the watch app on every connected watch. */
-    fun send(payload: Any) {
-        val c = ciq ?: return
-        if (!ready) return
+    /**
+     * Sends [payload] to the watch app on every connected watch.
+     * [onResult] (optional) hears once whether it got through to at least the first watch.
+     */
+    fun send(payload: Any, onResult: ((Boolean) -> Unit)? = null) {
+        val c = ciq
+        if (c == null || !ready) {
+            onResult?.invoke(false)
+            return
+        }
         val devices = connectedDevices()
         if (devices.isEmpty()) {
             status = "Watch not connected"
+            onResult?.invoke(false)
             return
+        }
+        var reported = false
+        fun report(ok: Boolean) {
+            if (!reported) {
+                reported = true
+                onResult?.invoke(ok)
+            }
         }
         devices.forEach { device ->
             try {
                 c.sendMessage(device, app, payload) { _, _, result ->
                     onMain {
-                        status = if (result == ConnectIQ.IQMessageStatus.SUCCESS) {
+                        val ok = result == ConnectIQ.IQMessageStatus.SUCCESS
+                        status = if (ok) {
                             "Synced " + LocalTime.now().format(timeFormat)
                         } else {
                             "Sync didn't go through (${result.toString().lowercase().replace('_', ' ')})"
                         }
+                        report(ok)
                     }
                 }
             } catch (e: Exception) {
                 status = "Sync didn't go through"
+                report(false)
             }
         }
     }

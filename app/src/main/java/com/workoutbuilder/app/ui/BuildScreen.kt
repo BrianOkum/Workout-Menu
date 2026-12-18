@@ -21,6 +21,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -78,20 +79,30 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.workoutbuilder.app.AppViewModel
+import com.workoutbuilder.app.BuildMode
+import com.workoutbuilder.app.Picker
+import com.workoutbuilder.app.data.AppData
 import com.workoutbuilder.app.data.Category
 import com.workoutbuilder.app.data.Exercise
 import com.workoutbuilder.app.data.ExerciseInfo
+import com.workoutbuilder.app.data.Gym
 import com.workoutbuilder.app.data.Workout
 import com.workoutbuilder.app.data.exerciseIndex
 
+/**
+ * The build page. The Build tab shows it as Quick create (Sync sends to the watch);
+ * Workouts › New shows it as Save new, and Edit on a saved workout as Edit workout.
+ */
 @Composable
-fun BuildScreen(vm: AppViewModel) {
+fun BuildScreen(vm: AppViewModel, mode: BuildMode) {
     val data = vm.data
     val index = remember(data) { data.exerciseIndex() }
-    val editing = vm.editingWorkout()
-    val sel = vm.selected.filter { index.containsKey(it) }
-    // Edit mode always shows the whole catalog; otherwise the chosen gym (if any) filters it.
-    val gym = if (vm.editMode) null else data.activeGym()
+    val picker = vm.picker(mode)
+    val sel = picker.ids.filter { index.containsKey(it) }
+    // Catalog editing (reorder, rename, recolor) lives on Quick create only.
+    val catalogEdit = mode == BuildMode.QUICK && vm.editMode
+    // Catalog editing always shows everything; otherwise the chosen gym (if any) filters it.
+    val gym = if (catalogEdit) null else data.activeGym()
     val shown: List<Pair<Category, List<Exercise>>> = if (gym == null) {
         data.categories.map { it to it.exercises }
     } else {
@@ -100,64 +111,75 @@ fun BuildScreen(vm: AppViewModel) {
             if (ex.isEmpty()) null else c to ex
         }
     }
+    val editingName = vm.editingWorkout()?.name
 
     Column(Modifier.fillMaxSize()) {
+        if (mode != BuildMode.QUICK) {
+            BackRow("Workouts", onBack = vm::closeComposer)
+        }
         ScreenHeader(
-            title = "Build",
-            subtitle = if (vm.editMode) "Hold and drag to reorder. Tap to rename." else "Tap exercises to build a workout.",
-            action = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!vm.editMode) {
-                        Box(
-                            Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(C.Surface2)
-                                .border(1.dp, C.ButtonBorder, CircleShape)
-                                .clickable(role = Role.Button, onClickLabel = "Settings", onClick = vm::openSettings)
-                                .semantics { contentDescription = "Settings" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(AppIcons.Settings, contentDescription = null, tint = C.Text, modifier = Modifier.size(20.dp))
-                        }
-                    }
-                    PillButton(if (vm.editMode) "Done" else "Edit", onClick = vm::toggleEditMode)
-                }
+            title = when (mode) {
+                BuildMode.QUICK -> "Quick create"
+                BuildMode.NEW -> "Save new"
+                BuildMode.EDIT -> "Edit workout"
             },
+            subtitle = when {
+                catalogEdit -> "Hold and drag to reorder. Tap to rename."
+                mode == BuildMode.QUICK -> "Pick exercises, then Sync to send them to your watch."
+                mode == BuildMode.NEW -> "Pick exercises, then Save and name it."
+                else -> "Changing “${editingName ?: "workout"}”."
+            },
+            action = if (mode != BuildMode.QUICK) null else quickActions(vm),
         )
-        if (data.gyms.isNotEmpty() && !vm.editMode) {
+        if (data.gyms.isNotEmpty() && !catalogEdit) {
             GymChips(vm)
         }
-        if (editing != null && !vm.editMode) {
-            Row(
-                Modifier
-                    .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(C.Surface2)
-                    .padding(start = 14.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Editing ", fontSize = 14.sp, color = C.Text)
-                Text(editing.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = C.Text, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    "Cancel",
-                    fontSize = 14.sp,
-                    color = C.Muted,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(role = Role.Button, onClick = vm::clearSelection)
-                        .padding(horizontal = 10.dp, vertical = 12.dp),
-                )
-            }
+        BuildList(vm, mode, data, shown, sel, picker, catalogEdit, gym)
+        if (!catalogEdit && (sel.isNotEmpty() || mode == BuildMode.EDIT)) {
+            SelectionSheet(vm, mode, picker, sel, index)
         }
+    }
+}
+
+/** Settings and Edit buttons, shown on Quick create only. */
+private fun quickActions(vm: AppViewModel): @Composable () -> Unit = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!vm.editMode) {
+                            Box(
+                                Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(C.Surface2)
+                                    .border(1.dp, C.ButtonBorder, CircleShape)
+                                    .clickable(role = Role.Button, onClickLabel = "Settings", onClick = vm::openSettings)
+                                    .semantics { contentDescription = "Settings" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(AppIcons.Settings, contentDescription = null, tint = C.Text, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        PillButton(if (vm.editMode) "Done" else "Edit", onClick = vm::toggleEditMode)
+                    }
+}
+
+@Composable
+private fun ColumnScope.BuildList(
+    vm: AppViewModel,
+    mode: BuildMode,
+    data: AppData,
+    shown: List<Pair<Category, List<Exercise>>>,
+    sel: List<String>,
+    picker: Picker,
+    catalogEdit: Boolean,
+    gym: Gym?,
+) {
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             itemsIndexed(shown, key = { _, p -> p.first.id }) { _, (cat, exercises) ->
-                CategorySection(vm, cat, data.categories.indexOf(cat), sel, exercises)
+                CategorySection(vm, cat, data.categories.indexOf(cat), sel, exercises, picker, catalogEdit, filtered = gym != null)
             }
             if (gym != null && shown.isEmpty()) {
                 item(key = "empty-gym") {
@@ -170,7 +192,7 @@ fun BuildScreen(vm: AppViewModel) {
                     }
                 }
             }
-            if (gym == null) item(key = "new-category") {
+            if (gym == null && mode == BuildMode.QUICK) item(key = "new-category") {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -187,10 +209,6 @@ fun BuildScreen(vm: AppViewModel) {
                 }
             }
         }
-        if (!vm.editMode && (sel.isNotEmpty() || editing != null)) {
-            SelectionSheet(vm, sel, index, editing)
-        }
-    }
 }
 
 /** "All" plus one chip per gym. Only shown once at least one gym exists. */
@@ -228,9 +246,18 @@ private fun GymChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun CategorySection(vm: AppViewModel, cat: Category, position: Int, sel: List<String>, exercises: List<Exercise>) {
+private fun CategorySection(
+    vm: AppViewModel,
+    cat: Category,
+    position: Int,
+    sel: List<String>,
+    exercises: List<Exercise>,
+    picker: Picker,
+    catalogEdit: Boolean,
+    filtered: Boolean,
+) {
     val color = Color(cat.color)
-    val collapsed = !vm.editMode && cat.id in vm.data.collapsed
+    val collapsed = !catalogEdit && cat.id in vm.data.collapsed
     Column(
         Modifier
             .fillMaxWidth()
@@ -239,7 +266,7 @@ private fun CategorySection(vm: AppViewModel, cat: Category, position: Int, sel:
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (vm.editMode) {
+        if (catalogEdit) {
             CategoryEditHeader(vm, cat, position)
         } else {
             val picked = cat.exercises.count { it.id in sel }
@@ -279,7 +306,7 @@ private fun CategorySection(vm: AppViewModel, cat: Category, position: Int, sel:
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
-            if (vm.editMode) EditableBubbles(vm, cat) else SelectableBubbles(vm, cat, sel, exercises)
+            if (catalogEdit) EditableBubbles(vm, cat) else SelectableBubbles(vm, cat, sel, exercises, picker, filtered)
         }
     }
 }
@@ -318,7 +345,14 @@ private fun CategoryEditHeader(vm: AppViewModel, cat: Category, position: Int) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SelectableBubbles(vm: AppViewModel, cat: Category, sel: List<String>, exercises: List<Exercise>) {
+private fun SelectableBubbles(
+    vm: AppViewModel,
+    cat: Category,
+    sel: List<String>,
+    exercises: List<Exercise>,
+    picker: Picker,
+    filtered: Boolean,
+) {
     val color = Color(cat.color)
     FlowRow(
         Modifier.fillMaxWidth().padding(bottom = 6.dp),
@@ -327,10 +361,10 @@ private fun SelectableBubbles(vm: AppViewModel, cat: Category, sel: List<String>
     ) {
         exercises.forEach { ex ->
             key(ex.id) {
-                SelectBubble(ex.name, ex.id in sel, color) { vm.toggleSelect(ex.id) }
+                SelectBubble(ex.name, ex.id in sel, color) { picker.toggle(ex.id) }
             }
         }
-        AddBubble(color) { vm.openAddExercise(cat.id) }
+        AddBubble(color) { vm.openAddExercise(cat.id, filtered) }
     }
 }
 
@@ -456,7 +490,7 @@ private fun EditableBubbles(vm: AppViewModel, cat: Category) {
                 }
             }
         }
-        AddBubble(color) { vm.openAddExercise(cat.id) }
+        AddBubble(color) { vm.openAddExercise(cat.id, filtered = false) }
     }
 }
 
@@ -465,13 +499,13 @@ private fun EditableBubbles(vm: AppViewModel, cat: Category) {
  * collapse; hold the six-dot handle on a row and drag to reorder.
  */
 @Composable
-private fun SelectionSheet(vm: AppViewModel, sel: List<String>, index: Map<String, ExerciseInfo>, editing: Workout?) {
+private fun SelectionSheet(vm: AppViewModel, mode: BuildMode, picker: Picker, sel: List<String>, index: Map<String, ExerciseInfo>) {
     val density = LocalDensity.current
     val collapsedH = 78.dp
     val expandedH = (collapsedH + 16.dp + 56.dp * sel.size).coerceAtMost(460.dp)
     var dragging by remember { mutableStateOf(false) }
     var dragH by remember { mutableStateOf(collapsedH) }
-    val animH by animateDpAsState(if (vm.sheetOpen) expandedH else collapsedH, label = "sheet")
+    val animH by animateDpAsState(if (picker.sheetOpen) expandedH else collapsedH, label = "sheet")
     val height = if (dragging) dragH else animH
 
     val dragState = rememberDraggableState { delta ->
@@ -485,7 +519,7 @@ private fun SelectionSheet(vm: AppViewModel, sel: List<String>, index: Map<Strin
             dragging = true
         },
         onDragStopped = { velocity ->
-            vm.sheetOpen = when {
+            picker.sheetOpen = when {
                 velocity < -600f -> true
                 velocity > 600f -> false
                 else -> dragH > (collapsedH + expandedH) / 2
@@ -509,7 +543,7 @@ private fun SelectionSheet(vm: AppViewModel, sel: List<String>, index: Map<Strin
                 .fillMaxWidth()
                 .height(22.dp)
                 .then(dragModifier)
-                .clickable(interactionSource = noRipple, indication = null) { vm.sheetOpen = !vm.sheetOpen },
+                .clickable(interactionSource = noRipple, indication = null) { picker.sheetOpen = !picker.sheetOpen },
             contentAlignment = Alignment.Center,
         ) {
             Box(Modifier.size(width = 40.dp, height = 5.dp).clip(Pill).background(C.Handle))
@@ -523,7 +557,7 @@ private fun SelectionSheet(vm: AppViewModel, sel: List<String>, index: Map<Strin
                 Modifier
                     .weight(1f)
                     .then(dragModifier)
-                    .clickable(interactionSource = noRipple, indication = null) { vm.sheetOpen = !vm.sheetOpen },
+                    .clickable(interactionSource = noRipple, indication = null) { picker.sheetOpen = !picker.sheetOpen },
             ) {
                 Text(
                     "${sel.size} ${if (sel.size == 1) "exercise" else "exercises"}",
@@ -533,27 +567,31 @@ private fun SelectionSheet(vm: AppViewModel, sel: List<String>, index: Map<Strin
                 )
                 Text(names.joinToString(", "), fontSize = 13.sp, color = C.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            val arrow by animateFloatAsState(if (vm.sheetOpen) 180f else 0f, label = "arrow")
+            val arrow by animateFloatAsState(if (picker.sheetOpen) 180f else 0f, label = "arrow")
             SquareIconButton(
-                onClick = { vm.sheetOpen = !vm.sheetOpen },
-                contentDescription = if (vm.sheetOpen) "Collapse list" else "Expand list",
+                onClick = { picker.sheetOpen = !picker.sheetOpen },
+                contentDescription = if (picker.sheetOpen) "Collapse list" else "Expand list",
             ) {
                 Icon(AppIcons.ChevronUp, contentDescription = null, tint = C.Text, modifier = Modifier.size(20.dp).rotate(arrow))
             }
             PrimaryButton(
-                text = if (editing != null) "Update" else "Save",
-                onClick = vm::openSaveDialog,
+                text = when (mode) {
+                    BuildMode.QUICK -> "Sync"
+                    BuildMode.NEW -> "Save"
+                    BuildMode.EDIT -> "Update"
+                },
+                onClick = if (mode == BuildMode.QUICK) vm::syncQuick else vm::openSaveDialog,
                 height = 44.dp,
                 fontSize = 15.sp,
                 radius = 12.dp,
             )
         }
-        ReorderList(vm, index, Modifier.weight(1f))
+        ReorderList(picker, index, Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun ReorderList(vm: AppViewModel, index: Map<String, ExerciseInfo>, modifier: Modifier) {
+private fun ReorderList(picker: Picker, index: Map<String, ExerciseInfo>, modifier: Modifier) {
     val density = LocalDensity.current
     val rowPx = with(density) { 56.dp.toPx() }
     val topPadPx = with(density) { 8.dp.toPx() }
@@ -569,9 +607,9 @@ private fun ReorderList(vm: AppViewModel, index: Map<String, ExerciseInfo>, modi
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     val row = ((down.position.y + scroll.value - topPadPx) / rowPx).toInt()
-                    if (down.position.x > gripPx || row !in vm.selected.indices) return@awaitEachGesture
+                    if (down.position.x > gripPx || row !in picker.ids.indices) return@awaitEachGesture
                     down.consume()
-                    val id = vm.selected[row]
+                    val id = picker.ids[row]
                     dragId = id
                     dragDy = 0f
                     while (true) {
@@ -580,12 +618,12 @@ private fun ReorderList(vm: AppViewModel, index: Map<String, ExerciseInfo>, modi
                         if (!change.pressed) break
                         dragDy += change.position.y - change.previousPosition.y
                         change.consume()
-                        var i = vm.selected.indexOf(id)
-                        while (dragDy > rowPx / 2 && i in 0 until vm.selected.size - 1) {
-                            vm.moveSelected(i, i + 1); i += 1; dragDy -= rowPx
+                        var i = picker.ids.indexOf(id)
+                        while (dragDy > rowPx / 2 && i in 0 until picker.ids.size - 1) {
+                            picker.move(i, i + 1); i += 1; dragDy -= rowPx
                         }
                         while (dragDy < -rowPx / 2 && i > 0) {
-                            vm.moveSelected(i, i - 1); i -= 1; dragDy += rowPx
+                            picker.move(i, i - 1); i -= 1; dragDy += rowPx
                         }
                     }
                     dragId = null
@@ -596,7 +634,7 @@ private fun ReorderList(vm: AppViewModel, index: Map<String, ExerciseInfo>, modi
             .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        vm.selected.forEach { id ->
+        picker.ids.forEach { id ->
             key(id) {
                 val info = index[id]
                 if (info != null) {
@@ -630,7 +668,7 @@ private fun ReorderList(vm: AppViewModel, index: Map<String, ExerciseInfo>, modi
                         Box(
                             Modifier
                                 .size(width = 44.dp, height = 52.dp)
-                                .clickable(role = Role.Button, onClickLabel = "Remove") { vm.toggleSelect(id) }
+                                .clickable(role = Role.Button, onClickLabel = "Remove") { picker.toggle(id) }
                                 .semantics { contentDescription = "Remove ${info.exercise.name}" },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -639,6 +677,19 @@ private fun ReorderList(vm: AppViewModel, index: Map<String, ExerciseInfo>, modi
                     }
                 }
             }
+        }
+        if (picker.ids.isNotEmpty()) {
+            Text(
+                "Clear all",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = C.Muted,
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button) { picker.clear() }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            )
         }
     }
 }
